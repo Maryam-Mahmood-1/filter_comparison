@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>1 Euro Filter Interactive Comparison</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #0f172a;
+            color: #e2e8f0;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden; /* Prevent scrolling on mobile */
+        }
+        canvas {
+            touch-action: none; /* Prevent scrolling when dragging on canvas */
+        }
+        .control-group {
+            margin-bottom: 1rem;
+            padding-bottom: 1rem;
+            border-bottom: 1px solid #334155;
+        }
+        .slider-label {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.875rem;
+            margin-bottom: 0.25rem;
+        }
+        input[type=range] {
+            width: 100%;
+            accent-color: #3b82f6;
+        }
+    </style>
+</head>
+<body class="flex h-screen flex-col md:flex-row">
+
+    <!-- Controls Sidebar -->
+    <div class="w-full md:w-80 bg-slate-800 p-4 overflow-y-auto flex-shrink-0 z-10 shadow-lg">
+        <h1 class="text-xl font-bold mb-4 text-white">Filter Comparison</h1>
+        <p class="text-xs text-slate-400 mb-6">Move your mouse/finger in the gray area. Use "Input Noise" to simulate jitter.</p>
+
+        <!-- Global Settings -->
+        <div class="control-group">
+            <h2 class="font-semibold text-white mb-2">Input Simulation</h2>
+            <div class="mb-2">
+                <div class="slider-label"><span>Added Noise (Jitter)</span> <span id="val-noise">0</span></div>
+                <input type="range" id="noise-slider" min="0" max="50" value="10" step="1">
+            </div>
+        </div>
+
+        <!-- 1 Euro Filter Controls -->
+        <div class="control-group border-l-4 border-blue-500 pl-3">
+            <div class="flex items-center justify-between mb-2">
+                <h2 class="font-semibold text-blue-400">1 Euro Filter</h2>
+                <input type="checkbox" id="toggle-oneeuro" checked>
+            </div>
+            <div class="mb-2">
+                <div class="slider-label"><span>Min Cutoff (fc min)</span> <span id="val-mincutoff">1.0</span></div>
+                <input type="range" id="mincutoff-slider" min="0.1" max="10.0" value="1.0" step="0.1">
+                <p class="text-[10px] text-slate-400">Higher = less lag, more jitter at low speed.</p>
+            </div>
+            <div>
+                <div class="slider-label"><span>Beta (Speed Coeff)</span> <span id="val-beta">0.007</span></div>
+                <input type="range" id="beta-slider" min="0.0" max="0.1" value="0.007" step="0.001">
+                <p class="text-[10px] text-slate-400">Higher = faster response at high speed.</p>
+            </div>
+        </div>
+
+        <!-- Low Pass Filter Controls -->
+        <div class="control-group border-l-4 border-green-500 pl-3">
+            <div class="flex items-center justify-between mb-2">
+                <h2 class="font-semibold text-green-400">Simple Low Pass</h2>
+                <input type="checkbox" id="toggle-lowpass" checked>
+            </div>
+            <div>
+                <div class="slider-label"><span>Smoothing (Alpha)</span> <span id="val-alpha">0.1</span></div>
+                <input type="range" id="alpha-slider" min="0.01" max="1.0" value="0.1" step="0.01">
+                <p class="text-[10px] text-slate-400">Fixed smoothing factor.</p>
+            </div>
+        </div>
+
+        <!-- Kalman Filter Controls -->
+        <div class="control-group border-l-4 border-red-500 pl-3">
+            <div class="flex items-center justify-between mb-2">
+                <h2 class="font-semibold text-red-400">Kalman Filter</h2>
+                <input type="checkbox" id="toggle-kalman" checked>
+            </div>
+            <div class="mb-2">
+                <div class="slider-label"><span>R (Process Noise)</span> <span id="val-r">0.01</span></div>
+                <input type="range" id="r-slider" min="0.001" max="0.1" value="0.01" step="0.001">
+            </div>
+            <div>
+                <div class="slider-label"><span>Q (Measure Noise)</span> <span id="val-q">3</span></div>
+                <input type="range" id="q-slider" min="1" max="20" value="3" step="1">
+            </div>
+        </div>
+
+        <!-- Raw Input Toggle -->
+        <div class="flex items-center gap-2 mt-2">
+             <input type="checkbox" id="toggle-raw" checked class="accent-slate-500">
+             <label for="toggle-raw" class="text-sm text-slate-400">Show Raw Noisy Input (Gray)</label>
+        </div>
+    </div>
+
+    <!-- Main Display Area -->
+    <div class="flex-1 flex flex-col h-full relative bg-slate-900">
+        
+        <!-- 2D Trail Canvas -->
+        <div class="flex-1 relative" id="canvas-container">
+            <canvas id="main-canvas" class="absolute top-0 left-0 w-full h-full cursor-crosshair"></canvas>
+            <div class="absolute top-4 left-4 pointer-events-none bg-black/50 p-2 rounded text-xs">
+                <span class="text-blue-400 block">● 1 Euro Filter (Adaptive)</span>
+                <span class="text-green-400 block">● Low Pass (Fixed)</span>
+                <span class="text-red-400 block">● Kalman</span>
+                <span class="text-slate-500 block">● Raw Input</span>
+            </div>
+        </div>
+
+        <!-- Real-time Graph Canvas (Bottom) -->
+        <div class="h-48 bg-slate-950 border-t border-slate-700 relative flex-shrink-0">
+            <canvas id="graph-canvas" class="w-full h-full block"></canvas>
+            <div class="absolute top-2 right-2 text-[10px] text-slate-500">Y-Axis Velocity / Position</div>
+        </div>
+    </div>
+
+<script>
+/**
+ * 1 Euro Filter Implementation
+ * Based on Casiez et al. (2012)
+ * http://www.lifl.fr/~casiez/1euro/
+ */
+class OneEuroFilter {
+    constructor(minCutoff = 1.0, beta = 0.0, dcutoff = 1.0) {
+        this.frequency = 60; // Estimate
+        this.minCutoff = minCutoff;
+        this.beta = beta;
+        this.dcutoff = dcutoff;
+        this.x = new LowPassFilter(this.alpha(minCutoff));
+        this.dx = new LowPassFilter(this.alpha(dcutoff));
+        this.lastTime = null;
+    }
+
+    alpha(cutoff) {
+        const te = 1.0 / this.frequency;
+        const tau = 1.0 / (2 * Math.PI * cutoff);
+        return 1.0 / (1.0 + tau / te);
+    }
+
+    filter(value, timestamp) {
+        // Update frequency estimate based on timestamp if available
+        if (this.lastTime !== null && timestamp !== undefined) {
+            this.frequency = 1.0 / (timestamp - this.lastTime);
+        }
+        this.lastTime = timestamp;
+
+        // Estimate the derivative (speed) of the signal
+        const dvalue = (this.x.hasLastValue()) ? (value - this.x.lastValue()) * this.frequency : 0.0;
+        const edx = this.dx.filterWithAlpha(dvalue, this.alpha(this.dcutoff));
+
+        // Use the result to calculate the cutoff frequency
+        const cutoff = this.minCutoff + this.beta * Math.abs(edx);
+        
+        // Filter the signal using the calculated cutoff
+        return this.x.filterWithAlpha(value, this.alpha(cutoff));
+    }
+}
+
+class LowPassFilter {
+    constructor(alpha = 0.5) {
+        this.alphaVal = alpha;
+        this.y = null;
+        this.s = null;
+    }
+
+    hasLastValue() {
+        return this.y !== null;
+    }
+
+    lastValue() {
+        return this.y;
+    }
+
+    filter(value) {
+        return this.filterWithAlpha(value, this.alphaVal);
+    }
+
+    filterWithAlpha(value, alpha) {
+        if (this.y === null) {
+            this.s = value;
+            this.y = value;
+        } else {
+            this.s = alpha * value + (1.0 - alpha) * this.s;
+            this.y = this.s;
+        }
+        return this.y;
+    }
+}
+
+/**
+ * Simple 1D Kalman Filter
+ */
+class KalmanFilter {
+    constructor(R = 1, Q = 1, A = 1, B = 0, C = 1) {
+        this.R = R; // Noise covariance (process)
+        this.Q = Q; // Noise covariance (measurement)
+        this.A = A; // State vector
+        this.B = B; // Control vector
+        this.C = C; // Measurement vector
+        
+        this.cov = NaN;
+        this.x = NaN; // Estimated signal
+    }
+
+    filter(z, u = 0) {
+        if (isNaN(this.x)) {
+            this.x = (1 / this.C) * z;
+            this.cov = (1 / this.C) * this.Q * (1 / this.C);
+        } else {
+            // Predict
+            const predX = (this.A * this.x) + (this.B * u);
+            const predCov = ((this.A * this.cov) * this.A) + this.R;
+
+            // Update
+            const K = predCov * this.C * (1 / ((this.C * predCov * this.C) + this.Q));
+            this.x = predX + K * (z - (this.C * predX));
+            this.cov = predCov - (K * this.C * predCov);
+        }
+        return this.x;
+    }
+}
+
+// -----------------------------------------------------------
+// APPLICATION LOGIC
+// -----------------------------------------------------------
+
+const mainCanvas = document.getElementById('main-canvas');
+const graphCanvas = document.getElementById('graph-canvas');
+const ctx = mainCanvas.getContext('2d');
+const graphCtx = graphCanvas.getContext('2d');
+
+let width, height, graphWidth, graphHeight;
+
+// Filter Instances (X and Y separately)
+const f1EuroX = new OneEuroFilter();
+const f1EuroY = new OneEuroFilter();
+const fLowPassX = new LowPassFilter();
+const fLowPassY = new LowPassFilter();
+const fKalmanX = new KalmanFilter();
+const fKalmanY = new KalmanFilter();
+
+// State
+let mouseX = window.innerWidth / 2;
+let mouseY = window.innerHeight / 2;
+let rawX = mouseX;
+let rawY = mouseY;
+let isInteracting = false;
+const trails = { raw: [], oneEuro: [], lowPass: [], kalman: [] };
+const graphData = [];
+const MAX_TRAIL_LENGTH = 50;
+const MAX_GRAPH_POINTS = 300;
+
+// Settings
+const settings = {
+    noise: 10,
+    showRaw: true,
+    showOneEuro: true,
+    showLowPass: true,
+    showKalman: true
+};
+
+// UI Element References
+const els = {
+    noise: document.getElementById('noise-slider'),
+    valNoise: document.getElementById('val-noise'),
+    minCutoff: document.getElementById('mincutoff-slider'),
+    valMinCutoff: document.getElementById('val-mincutoff'),
+    beta: document.getElementById('beta-slider'),
+    valBeta: document.getElementById('val-beta'),
+    alpha: document.getElementById('alpha-slider'),
+    valAlpha: document.getElementById('val-alpha'),
+    r: document.getElementById('r-slider'),
+    valR: document.getElementById('val-r'),
+    q: document.getElementById('q-slider'),
+    valQ: document.getElementById('val-q'),
+    tOneEuro: document.getElementById('toggle-oneeuro'),
+    tLowPass: document.getElementById('toggle-lowpass'),
+    tKalman: document.getElementById('toggle-kalman'),
+    tRaw: document.getElementById('toggle-raw')
+};
+
+// Initialize Listeners
+function initListeners() {
+    window.addEventListener('resize', resize);
+    window.addEventListener('mousemove', e => updateTarget(e.clientX, e.clientY));
+    window.addEventListener('touchmove', e => {
+        e.preventDefault();
+        updateTarget(e.touches[0].clientX, e.touches[0].clientY);
+    }, {passive: false});
+
+    // Control Listeners
+    els.noise.oninput = (e) => { settings.noise = parseFloat(e.target.value); els.valNoise.textContent = settings.noise; };
+    
+    // 1 Euro
+    els.minCutoff.oninput = (e) => { 
+        const v = parseFloat(e.target.value); 
+        f1EuroX.minCutoff = f1EuroY.minCutoff = v; 
+        els.valMinCutoff.textContent = v.toFixed(1); 
+    };
+    els.beta.oninput = (e) => { 
+        const v = parseFloat(e.target.value); 
+        f1EuroX.beta = f1EuroY.beta = v; 
+        els.valBeta.textContent = v.toFixed(3); 
+    };
+
+    // Low Pass
+    els.alpha.oninput = (e) => {
+        const v = parseFloat(e.target.value);
+        fLowPassX.alphaVal = fLowPassY.alphaVal = v;
+        els.valAlpha.textContent = v.toFixed(2);
+    };
+
+    // Kalman
+    els.r.oninput = (e) => {
+        const v = parseFloat(e.target.value);
+        fKalmanX.R = fKalmanY.R = v;
+        els.valR.textContent = v.toFixed(3);
+    };
+    els.q.oninput = (e) => {
+        const v = parseFloat(e.target.value);
+        fKalmanX.Q = fKalmanY.Q = v;
+        els.valQ.textContent = v.toFixed(0);
+    };
+
+    // Toggles
+    els.tOneEuro.onchange = (e) => settings.showOneEuro = e.target.checked;
+    els.tLowPass.onchange = (e) => settings.showLowPass = e.target.checked;
+    els.tKalman.onchange = (e) => settings.showKalman = e.target.checked;
+    els.tRaw.onchange = (e) => settings.showRaw = e.target.checked;
+
+    // Apply Initial Values
+    f1EuroX.minCutoff = f1EuroY.minCutoff = parseFloat(els.minCutoff.value);
+    f1EuroX.beta = f1EuroY.beta = parseFloat(els.beta.value);
+    fLowPassX.alphaVal = fLowPassY.alphaVal = parseFloat(els.alpha.value);
+}
+
+function updateTarget(x, y) {
+    const rect = mainCanvas.getBoundingClientRect();
+    mouseX = x - rect.left;
+    mouseY = y - rect.top;
+    isInteracting = true;
+}
+
+function resize() {
+    mainCanvas.width = mainCanvas.parentElement.offsetWidth;
+    mainCanvas.height = mainCanvas.parentElement.offsetHeight;
+    width = mainCanvas.width;
+    height = mainCanvas.height;
+    
+    graphCanvas.width = graphCanvas.parentElement.offsetWidth;
+    graphCanvas.height = graphCanvas.parentElement.offsetHeight;
+    graphWidth = graphCanvas.width;
+    graphHeight = graphCanvas.height;
+}
+
+// -----------------------------------------------------------
+// RENDER LOOP
+// -----------------------------------------------------------
+
+function loop() {
+    const now = performance.now() / 1000;
+
+    // 1. Add noise to raw input
+    // Generate simple random noise (-0.5 to 0.5) * intensity
+    const noiseX = (Math.random() - 0.5) * settings.noise * 5;
+    const noiseY = (Math.random() - 0.5) * settings.noise * 5;
+    
+    rawX = mouseX + noiseX;
+    rawY = mouseY + noiseY;
+
+    // 2. Process Filters
+    const oeX = f1EuroX.filter(rawX, now);
+    const oeY = f1EuroY.filter(rawY, now);
+
+    const lpX = fLowPassX.filter(rawX);
+    const lpY = fLowPassY.filter(rawY);
+
+    const kX = fKalmanX.filter(rawX);
+    const kY = fKalmanY.filter(rawY);
+
+    // 3. Update History for Trails
+    updateTrail(trails.raw, rawX, rawY);
+    updateTrail(trails.oneEuro, oeX, oeY);
+    updateTrail(trails.lowPass, lpX, lpY);
+    updateTrail(trails.kalman, kX, kY);
+
+    // 4. Update History for Graph (Store Y position for simplicity)
+    graphData.push({
+        raw: rawY,
+        oneEuro: oeY,
+        lowPass: lpY,
+        kalman: kY
+    });
+    if (graphData.length > MAX_GRAPH_POINTS) graphData.shift();
+
+    // 5. Draw 2D Scene
+    ctx.clearRect(0, 0, width, height);
+    
+    // Draw Grid
+    drawGrid(ctx, width, height);
+
+    if (settings.showRaw) drawTrailPath(ctx, trails.raw, '#64748b', 2, true); // dashed gray
+    if (settings.showLowPass) drawTrailPath(ctx, trails.lowPass, '#4ade80', 3); // green
+    if (settings.showKalman) drawTrailPath(ctx, trails.kalman, '#f87171', 3); // red
+    if (settings.showOneEuro) drawTrailPath(ctx, trails.oneEuro, '#60a5fa', 4); // blue
+
+    // Draw Current Points
+    if (settings.showRaw) drawPoint(ctx, rawX, rawY, '#64748b', 4);
+    if (settings.showLowPass) drawPoint(ctx, lpX, lpY, '#4ade80', 6);
+    if (settings.showKalman) drawPoint(ctx, kX, kY, '#f87171', 6);
+    if (settings.showOneEuro) drawPoint(ctx, oeX, oeY, '#60a5fa', 8);
+
+    // 6. Draw Graph
+    drawGraph();
+
+    requestAnimationFrame(loop);
+}
+
+function updateTrail(arr, x, y) {
+    arr.push({x, y});
+    if (arr.length > MAX_TRAIL_LENGTH) arr.shift();
+}
+
+function drawTrailPath(context, points, color, lineWidth, dashed = false) {
+    if (points.length < 2) return;
+    context.beginPath();
+    context.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) {
+        // Simple smoothing for visual pleasantness of the trail line itself
+        // (Not the data, just the drawing)
+        const xc = (points[i].x + points[i - 1].x) / 2;
+        const yc = (points[i].y + points[i - 1].y) / 2;
+        context.quadraticCurveTo(points[i - 1].x, points[i - 1].y, xc, yc);
+    }
+    context.lineTo(points[points.length-1].x, points[points.length-1].y);
+    
+    context.strokeStyle = color;
+    context.lineWidth = lineWidth;
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    if (dashed) context.setLineDash([5, 5]);
+    else context.setLineDash([]);
+    context.stroke();
+    context.setLineDash([]);
+}
+
+function drawPoint(context, x, y, color, size) {
+    context.beginPath();
+    context.arc(x, y, size, 0, 2 * Math.PI);
+    context.fillStyle = color;
+    context.fill();
+}
+
+function drawGrid(context, w, h) {
+    context.strokeStyle = '#1e293b';
+    context.lineWidth = 1;
+    const gridSize = 50;
+    context.beginPath();
+    for (let x = 0; x <= w; x += gridSize) {
+        context.moveTo(x, 0);
+        context.lineTo(x, h);
+    }
+    for (let y = 0; y <= h; y += gridSize) {
+        context.moveTo(0, y);
+        context.lineTo(w, y);
+    }
+    context.stroke();
+}
+
+function drawGraph() {
+    graphCtx.fillStyle = '#020617';
+    graphCtx.fillRect(0, 0, graphWidth, graphHeight);
+
+    if (graphData.length < 2) return;
+
+    // Determine scale dynamically? Or fixed for stability.
+    // Let's use fixed centering around the middle, simple mapping.
+    // Map Y=0 to Y=0 in graph, Y=height to Y=height
+    // Just draw the waveforms directly mapped to canvas height
+    
+    const drawLine = (key, color) => {
+        if (!settings['show' + key.charAt(0).toUpperCase() + key.slice(1)]) return;
+        
+        graphCtx.beginPath();
+        graphCtx.strokeStyle = color;
+        graphCtx.lineWidth = 2;
+
+        const step = graphWidth / MAX_GRAPH_POINTS;
+
+        for (let i = 0; i < graphData.length; i++) {
+            const x = i * step;
+            // Map the Y value (0 to height) to the graph canvas height (0 to graphHeight)
+            // We scale it down slightly to fit
+            const y = (graphData[i][key] / height) * graphHeight;
+            
+            if (i === 0) graphCtx.moveTo(x, y);
+            else graphCtx.lineTo(x, y);
+        }
+        graphCtx.stroke();
+    };
+
+    if (settings.showRaw) drawLine('raw', '#334155');
+    if (settings.showLowPass) drawLine('lowPass', '#4ade80');
+    if (settings.showKalman) drawLine('kalman', '#f87171');
+    if (settings.showOneEuro) drawLine('oneEuro', '#60a5fa');
+}
+
+// Start
+resize();
+initListeners();
+loop();
+
+</script>
+</body>
+</html>
